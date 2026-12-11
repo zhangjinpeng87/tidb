@@ -209,6 +209,9 @@ const GA_FUNCTIONS: &[&str] = &[
     "reverse",
     "vitess_hash",
     "tidb_shard",
+    // TIDB_JSON_GIN_TOKENS is the expression of GIN indexes
+    // (`docs/design/2026-12-11-gin-index.md`).
+    "tidb_json_gin_tokens",
     "json_type",
     "json_extract",
     "json_unquote",

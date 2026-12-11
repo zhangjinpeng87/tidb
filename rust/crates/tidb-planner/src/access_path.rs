@@ -22,6 +22,7 @@ use tidb_planner_util::path::{IndexLookUpPushDownByType, AccessPath};
 use tidb_planner_core_operator_logicalop::data_source::PossibleAccessPath;
 use tidb_sessionctx::{IndexLookUpPushDownPolicy, IndexLookupPushDownSession};
 
+pub(crate) mod gin_index;
 pub(crate) mod index_merge;
 pub(crate) mod indexmerge_unfinished_path;
 pub(crate) mod mv_index;

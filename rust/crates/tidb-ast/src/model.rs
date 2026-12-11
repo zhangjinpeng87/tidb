@@ -461,6 +461,10 @@ impl IndexType {
     pub const HNSW: Self = Self(7);
     /// Full-text index (Go `IndexTypeFulltext`).
     pub const FULLTEXT: Self = Self(8);
+    /// GIN index (Go `IndexTypeGIN`). It is only used in the AST: a GIN
+    /// index is rewritten into a multi-valued expression index before DDL
+    /// builds it, see `docs/design/2026-12-11-gin-index.md`.
+    pub const GIN: Self = Self(9);
 
     /// Returns the source spelling, empty for the invalid value and for any
     /// unnamed value (Go `IndexType.String`).
@@ -474,6 +478,7 @@ impl IndexType {
             Self::INVERTED => "INVERTED",
             Self::HNSW => "HNSW",
             Self::FULLTEXT => "FULLTEXT",
+            Self::GIN => "GIN",
             _ => "",
         }
     }

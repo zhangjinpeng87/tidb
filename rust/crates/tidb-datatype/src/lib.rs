@@ -51,6 +51,7 @@ mod field_name;
 mod field_type;
 mod fsp;
 use tidb_goruntime::go_strconv;
+mod json_gin;
 mod json_path;
 pub mod json_scanner;
 mod mydecimal;
@@ -199,6 +200,10 @@ pub use fsp::{
     align_frac, check_fsp, parse_frac, FspError, DEFAULT_FSP, MAX_FSP, MIN_FSP, UNSPECIFIED_FSP,
 };
 pub(crate) use tidb_goruntime::{GoString, GoStringSource};
+pub use json_gin::{
+    json_gin_overlap_tokens, json_gin_path_token, json_gin_representative_token, json_gin_tokens,
+    json_gin_tokens_array,
+};
 pub use json_path::{
     parse_json_path_expr, JSONPathArraySelection, JSONPathError, JSONPathExpression, JSONPathLeg,
 };

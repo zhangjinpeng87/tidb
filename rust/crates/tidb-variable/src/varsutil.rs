@@ -239,13 +239,15 @@ pub fn parse_memory_limit(
 
 /// Go `GAFunction4ExpressionIndex`: the functions GA for expression indexes,
 /// spelled as `pkg/parser/ast` spells their names.
-pub const GA_FUNCTION_4_EXPRESSION_INDEX: [&str; 30] = [
+pub const GA_FUNCTION_4_EXPRESSION_INDEX: [&str; 31] = [
     "lower",
     "upper",
     "md5",
     "reverse",
     "vitess_hash",
     "tidb_shard",
+    // TIDB_JSON_GIN_TOKENS is the expression of GIN indexes.
+    "tidb_json_gin_tokens",
     // JSON functions.
     "json_type",
     "json_extract",
@@ -519,7 +521,8 @@ mod tests {
         let collected = collect_allow_func_name_4_expression_index();
         assert!(collected.starts_with("json_array, "));
         assert!(collected.ends_with("upper, vitess_hash"));
-        assert_eq!(collected.matches(", ").count(), 29);
+        assert_eq!(collected.matches(", ").count(), 30);
+        assert!(is_ga_function_4_expression_index("tidb_json_gin_tokens"));
     }
 
     // Go `ValidAnalyzeSkipColumnTypes` / `ParseAnalyzeSkipColumnTypes`.

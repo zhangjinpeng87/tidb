@@ -111,11 +111,26 @@ impl<'sql> Parser<'sql> {
             IndexType::HYPO
         } else if self.is_kw("INVERTED") {
             IndexType::INVERTED
+        } else if self.is_unquoted_gin() {
+            // Go `IndexTypeName: "GIN"`: an unreserved keyword (Go's
+            // `NotKeywordToken`), so the scanner here reads it as a bare
+            // identifier; a quoted `` `gin` `` is not the keyword.
+            IndexType::GIN
         } else {
             return Err(self.err_here("expected index type"));
         };
         self.advance();
         Ok(index_type)
+    }
+
+    /// Whether the current token is the bare word `GIN`.
+    fn is_unquoted_gin(&self) -> bool {
+        let token = self.peek();
+        token.kind == TokenKind::Ident
+            && self
+                .source
+                .get(token.offset..token.end_offset)
+                .is_some_and(|raw| raw.eq_ignore_ascii_case("GIN"))
     }
 
     /// Parses Go's repeatable `IndexOption` sequence for standalone CREATE

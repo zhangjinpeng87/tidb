@@ -247,6 +247,8 @@ pub fn funcs(name: &str) -> Option<&'static dyn FunctionClass> {
         "uuid_timestamp" => &misc::UuidTimestampFunctionClass { func_name: "uuid_timestamp" },
         "vitess_hash" => &misc::VitessHashFunctionClass { func_name: "vitess_hash" },
         "tidb_shard" => &misc::TidbShardFunctionClass { func_name: "tidb_shard" },
+        // TiDB GIN index tokenizer, see docs/design/2026-12-11-gin-index.md.
+        "tidb_json_gin_tokens" => &json::TidbJsonGinTokensFunctionClass,
         "any_value" => &misc::AnyValueFunctionClass,
         "name_const" => &misc::NameConstFunctionClass,
         "uuid_to_bin" => &misc::UuidToBinFunctionClass,

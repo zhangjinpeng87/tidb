@@ -320,6 +320,7 @@ static FUNCTION_CLASSES: &[(&str, usize, Option<usize>)] = &[
     ("tidb_encode_record_key", 3, None),
     ("tidb_encode_sql_digest", 1, Some(1)),
     ("tidb_is_ddl_owner", 0, Some(0)),
+    ("tidb_json_gin_tokens", 1, Some(1)),
     ("tidb_mvcc_info", 1, Some(1)),
     ("tidb_parse_tso", 1, Some(1)),
     ("tidb_parse_tso_logical", 1, Some(1)),
@@ -498,8 +499,10 @@ mod tests {
             .all(|pair| pair[0].0 < pair[1].0));
         // Go master's `funcs` map literal (`builtin.go`), `default_func`
         // included: its class answers 1305 FUNCTION DEFAULT does not exist
-        // when built. SOUNDEX (7844a33138d) is the 310th.
-        assert_eq!(FUNCTION_CLASSES.len(), 314, "Go funcs map has 314 entries");
+        // when built. SOUNDEX (7844a33138d) is the 310th; TIDB_JSON_GIN_TOKENS
+        // (the GIN index tokenizer, docs/design/2026-12-11-gin-index.md) the
+        // 315th.
+        assert_eq!(FUNCTION_CLASSES.len(), 315, "Go funcs map has 315 entries");
     }
 
     /// Spot-checks arities transcribed from Go's `funcs` map literal,

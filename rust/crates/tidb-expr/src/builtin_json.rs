@@ -423,3 +423,60 @@ json_class!(
         .map(|bf| bf.evaluated_by(crate::scalar_function::Kernel::Row(crate::scalar_function::class_kernels::json_schema_valid)))
     }
 );
+
+/// Go `tidbJSONGinTokensFunctionClass`: `TIDB_JSON_GIN_TOKENS(json)`, the
+/// GIN index tokens of a JSON document as a JSON array of unsigned integers.
+/// GIN indexes are multi-valued indexes over
+/// `CAST(TIDB_JSON_GIN_TOKENS(doc) AS UNSIGNED ARRAY)`; see
+/// [`tidb_datatype::json_gin_tokens`] for the tokenization.
+pub struct TidbJsonGinTokensFunctionClass;
+
+impl FunctionClass for TidbJsonGinTokensFunctionClass {
+    fn get_function(
+        &self,
+        ctx: &dyn BuildContext,
+        args: Vec<Expression>,
+    ) -> Result<BaseBuiltinFunc, EvalError> {
+        // Go `verifyArgs`: only real JSON values. Implicitly converting
+        // strings or numbers would make the planner unable to match
+        // predicates on the original column, and would make the index
+        // depend on the conversion rules.
+        if let [arg] = args.as_slice() {
+            if let Some(field_type) = arg.static_type() {
+                if field_type.eval_type() != EvalType::Json
+                    && field_type.code() != tidb_datatype::FieldTypeCode::Null
+                {
+                    return Err(EvalError::Json(JsonError::InvalidTypeForJson {
+                        argument: 1,
+                        function: "tidb_json_gin_tokens",
+                    }));
+                }
+            }
+        }
+        let bf = new_base_builtin_func_with_tp(
+            ctx,
+            "tidb_json_gin_tokens",
+            args,
+            EvalType::Json,
+            &[EvalType::Json],
+        )?;
+        Ok(bf.evaluated_by(crate::scalar_function::Kernel::Values(tidb_json_gin_tokens)))
+    }
+}
+
+/// Go `builtinTiDBJSONGinTokensSig.evalJSON`.
+fn tidb_json_gin_tokens(
+    values: &[tidb_datatype::Datum],
+    _: &dyn crate::Columns,
+) -> Result<tidb_datatype::Datum, EvalError> {
+    match &values[0] {
+        tidb_datatype::Datum::Null => Ok(tidb_datatype::Datum::Null),
+        tidb_datatype::Datum::Json(document) => tidb_datatype::json_gin_tokens_array(document)
+            .map(tidb_datatype::Datum::Json)
+            .map_err(crate::binary_json_error),
+        _ => Err(EvalError::Json(JsonError::InvalidTypeForJson {
+            argument: 1,
+            function: "tidb_json_gin_tokens",
+        })),
+    }
+}

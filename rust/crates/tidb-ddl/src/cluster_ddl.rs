@@ -2229,6 +2229,25 @@ pub(crate) fn create_index_job<S: MetaSnapshot>(
     context: &DdlContext,
     store_count: usize,
 ) -> Result<Option<add_index::AddIndexSubmission>, DdlPlanError> {
+    // Go `checkCreateIndexGrammar`'s `USING GIN` arm in the preprocessor:
+    // the GIN index becomes its multi-valued expression index before
+    // anything else reads the parts.
+    let rewritten;
+    let create = match tidb_ddl_build::table_info_build::rewrite_gin_index(
+        create.kind == tidb_ast::IndexKind::Ordinary && !primary,
+        &create.options,
+        &create.parts,
+    )? {
+        Some((options, parts)) => {
+            rewritten = CreateIndexStmt {
+                options,
+                parts,
+                ..create.clone()
+            };
+            &rewritten
+        }
+        None => create,
+    };
     let (schema, table) = split_name(&create.table, default_schema, "table")?;
     let mut build = |index: Box<IndexInfo>,
                      expressions: Vec<Option<tidb_ast::Expr>>,

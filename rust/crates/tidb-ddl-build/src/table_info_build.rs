@@ -1478,6 +1478,22 @@ fn lower_table_constraint(constraint: &TableConstraint) -> Refusal<Constraint> {
             "CREATE TABLE CHECK constraints are lowered separately",
         ));
     };
+    let rewritten;
+    let index = match rewrite_gin_index(
+        matches!(index.kind, IndexConstraintKind::Key | IndexConstraintKind::Index),
+        &index.options,
+        &index.parts,
+    )? {
+        Some((options, parts)) => {
+            rewritten = tidb_ast::IndexConstraintDefinition {
+                options,
+                parts,
+                ..index.clone()
+            };
+            &rewritten
+        }
+        None => index,
+    };
     let mut index_type = index_type_of(&index.options);
     let (is_columnar, tp) = check_index_grammar(
         match index.kind {
@@ -1570,6 +1586,54 @@ fn lower_table_constraint(constraint: &TableConstraint) -> Refusal<Constraint> {
         condition: index.options.condition.clone(),
         keys: index.parts.clone(),
     })
+}
+
+/// Go `checkCreateIndexGrammar` / `checkConstraintGrammar`'s `USING GIN`
+/// arm and `rewriteGINIndex` (`docs/design/2026-12-11-gin-index.md`): a GIN
+/// index `(doc) USING GIN` is the multi-valued expression index
+/// `((CAST(TIDB_JSON_GIN_TOKENS(doc) AS UNSIGNED ARRAY)))`. Returns the
+/// rewritten options and parts, or `None` for any other index. `ordinary`
+/// is whether the key is a plain secondary `INDEX` / `KEY`.
+///
+/// # Errors
+/// Go's `ErrUnsupportedIndexType`.
+pub fn rewrite_gin_index(
+    ordinary: bool,
+    options: &IndexOptions,
+    parts: &[IndexPart],
+) -> Refusal<Option<(IndexOptions, Vec<IndexPart>)>> {
+    if options.index_type != Some(IndexType::GIN) {
+        return Ok(None);
+    }
+    let refusal = |message: &str| {
+        Err(DdlAdmissionError::from_terror(
+            &tidb_dbterror::ERR_UNSUPPORTED_INDEX_TYPE.fast_gen(message, &[]),
+        ))
+    };
+    if !ordinary {
+        return refusal("'USING GIN' can be only used for a normal secondary index");
+    }
+    let [IndexPart::Column { name, prefix_len, desc }] = parts else {
+        return refusal("GIN index must specify exactly one JSON column");
+    };
+    if prefix_len.is_some_and(|len| len != 0) {
+        return refusal("GIN index does not support prefix length");
+    }
+    let expr = tidb_ast::Expr::Cast(tidb_ast::CastExpr {
+        expr: Box::new(tidb_ast::Expr::Func {
+            name: "TIDB_JSON_GIN_TOKENS".to_owned(),
+            args: vec![tidb_ast::Expr::Column(vec![name.clone()])],
+            origin_position: 0,
+        }),
+        cast_type: tidb_ast::CastType::Unsigned,
+        style: tidb_ast::CastStyle::Cast,
+        array: true,
+    });
+    let options = IndexOptions {
+        index_type: None,
+        ..options.clone()
+    };
+    Ok(Some((options, vec![IndexPart::Expr { expr, desc: *desc }])))
 }
 
 /// Go `checkCreateIndexGrammar` and `checkConstraintGrammar` past their name

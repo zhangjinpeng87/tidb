@@ -94,6 +94,7 @@ mod tests_fix_control;
 mod tests_flashback_cluster;
 mod tests_foreign_key;
 mod tests_generated_columns;
+mod tests_gin_index;
 mod tests_global_index_ddl;
 mod tests_global_vars;
 mod tests_grants;

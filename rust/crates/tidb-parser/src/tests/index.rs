@@ -229,3 +229,27 @@ fn create_index_rejects_invalid_source_forms() {
         assert!(parse(sql).is_err(), "{sql}");
     }
 }
+
+/// Go `TestDDL`'s `USING GIN` rows (`docs/design/2026-12-11-gin-index.md`):
+/// GIN is an unreserved keyword, so `gin` stays a valid identifier.
+#[test]
+fn gin_index_type_parses_and_restores_like_go() {
+    for (sql, expected) in [
+        ("ALTER TABLE t ADD INDEX g (doc) USING GIN", "ALTER TABLE `t` ADD INDEX `g`(`doc`) USING GIN"),
+        (
+            "ALTER TABLE t ADD KEY g (doc) USING gin COMMENT 'a'",
+            "ALTER TABLE `t` ADD INDEX `g`(`doc`) USING GIN COMMENT 'a'",
+        ),
+        ("CREATE INDEX g ON t (doc) USING GIN", "CREATE INDEX `g` ON `t` (`doc`) USING GIN"),
+        ("CREATE INDEX g USING GIN ON t (doc)", "CREATE INDEX `g` ON `t` (`doc`) USING GIN"),
+        (
+            "CREATE TABLE t (doc JSON, INDEX g (doc) USING GIN)",
+            "CREATE TABLE `t` (`doc` JSON,INDEX `g`(`doc`) USING GIN)",
+        ),
+        ("CREATE TABLE gin (gin INT)", "CREATE TABLE `gin` (`gin` INT)"),
+    ] {
+        assert_eq!(r(sql), expected, "{sql}");
+    }
+    // A quoted identifier is not the keyword.
+    assert!(parse("CREATE INDEX g ON t (doc) USING `gin`").is_err());
+}

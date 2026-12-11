@@ -214,6 +214,12 @@ pub(crate) fn check_access_filter_4_idx_col(
     };
     // The virtual column on the MV index.
     if let Some(virtual_expr) = idx_col.virtual_expr.as_deref() {
+        if let Some(gin_expr) = super::gin_index::gin_indexed_expr(virtual_expr) {
+            let token_type = idx_col.get_static_type()?.array_type();
+            let (_, filter_type) =
+                super::gin_index::gin_tokens_4_filter(evaluate, function, gin_expr, &token_type)?;
+            return Some(filter_type);
+        }
         let target_json_path = unwrap_json_cast(virtual_expr)?;
         let json_type = idx_col.get_static_type()?.array_type();
         let (values, filter_type) =
@@ -495,12 +501,18 @@ fn build_partial_paths_for_mv_index(
 ) -> Result<Option<(Vec<AccessPath>, bool)>, PlanError> {
     // Go `jsonArrayExpr2Exprs(..., checkForSkipPlanCache = true)`: the plan
     // depends on the array's VALUES, so it must not be reused for others.
-    if let Some(Expression::ScalarFunction(function)) = idx_cols
-        .iter()
-        .position(is_mv_virtual_column)
-        .and_then(|vir_col_id| access_filters.get(vir_col_id))
+    let vir_col_id = idx_cols.iter().position(is_mv_virtual_column);
+    let is_gin = vir_col_id
+        .and_then(|vir_col_id| super::gin_index::gin_indexed_expr_of_column(&idx_cols[vir_col_id]))
+        .is_some();
+    if let Some(Expression::ScalarFunction(function)) =
+        vir_col_id.and_then(|vir_col_id| access_filters.get(vir_col_id))
     {
-        if matches!(function.func_name.lowercase(), "json_contains" | "json_overlaps")
+        // Go `isGINConstArg(..., checkForSkipPlanCache = true)`: a GIN
+        // index looks up the tokens of every constant argument.
+        let name = function.func_name.lowercase();
+        if (matches!(name, "json_contains" | "json_overlaps")
+            || is_gin && super::gin_index::GIN_FUNCTIONS.contains(&name))
             && tidb_expr::expr_util::predicates::maybe_over_optimized_4_plan_cache(
                 use_plan_cache,
                 &function.args,
@@ -550,13 +562,21 @@ pub(crate) fn mv_index_partial_access_filters(
     let Some(json_type) = vir_col.get_static_type().map(FieldType::array_type) else {
         return Ok(None);
     };
-    let Some(target_json_path) = vir_col.virtual_expr.as_deref().and_then(unwrap_json_cast)
-    else {
-        return Ok(None);
+    let column_values = match super::gin_index::gin_indexed_expr_of_column(vir_col) {
+        // A GIN index: look up the tokens that every document matching the
+        // filter must have.
+        Some(gin_expr) => {
+            super::gin_index::gin_tokens_4_filter(evaluate, function, gin_expr, &json_type)
+        }
+        None => vir_col
+            .virtual_expr
+            .as_deref()
+            .and_then(unwrap_json_cast)
+            .and_then(|target_json_path| {
+                mv_column_values(evaluate, function, target_json_path, &json_type)
+            }),
     };
-    let Some((values, filter_type)) =
-        mv_column_values(evaluate, function, target_json_path, &json_type)
-    else {
+    let Some((values, filter_type)) = column_values else {
         return Ok(None);
     };
     let is_intersection = filter_type == AccessFilterType::MultiValuesAndOnMvCol;
@@ -719,10 +739,15 @@ pub(crate) fn generate_and_index_merge_4_mv_index(
         // All partials read the same index, so the first one's columns
         // classify the remaining filters; a union needs the index filters on
         // every partial for correctness.
-        let (index_filters, table_filters) =
+        let (index_filters, mut table_filters) =
             split_index_filter_conditions(ds, index, remaining, ctx);
         for partial in &mut partials {
             partial.index_filters.extend(index_filters.iter().cloned());
+        }
+        if super::gin_index::is_gin_index(ds.table_info.as_ref(), index) {
+            // GIN tokens are lossy, the JSON predicates must be re-checked
+            // on the rows.
+            table_filters.extend(access_filters.iter().cloned());
         }
         let covers = mv_index_range_covers_json_predicates(ds, index, &partials);
         let mut index_merge_path = build_partial_path_up_for_mv_index(
@@ -755,6 +780,10 @@ fn mv_index_range_covers_json_predicates(
     let Some(table_info) = ds.table_info.as_ref() else {
         return false;
     };
+    if super::gin_index::is_gin_index(Some(table_info), index) {
+        // GIN tokens are lossy, the predicates must always be re-checked.
+        return false;
+    }
     let col_infos = table_info.read().cols();
     for (i, key) in index.read().columns.iter_deref().enumerate() {
         let Some(col_meta) = col_infos.get(key.read().offset as usize) else {
@@ -852,6 +881,7 @@ fn generate_mv_index_merge_partial_paths_for_and(
             .map(Expression::canonical_hash_code)
             .chain(mutations.iter().skip(1).map(Expression::canonical_hash_code))
             .collect::<Vec<_>>();
+        let is_gin = super::gin_index::is_gin_index(ds.table_info.as_ref(), index);
         let mut paths_for_index = Vec::new();
         for mutation in &mutations {
             if let Some(offset) = mv_col_offset {
@@ -872,7 +902,12 @@ fn generate_mv_index_merge_partial_paths_for_and(
             // One partial, or an intersection, merges into the outer
             // intersection: And(p1, p2, Or(p3)) => And(p1, p2, p3).
             if partials.len() == 1 || is_intersection {
-                for filter in &access_filters {
+                for (i, filter) in access_filters.iter().enumerate() {
+                    if is_gin && Some(i) == mv_col_offset {
+                        // GIN tokens are lossy, keep the predicate so that
+                        // it's re-checked as a table filter.
+                        continue;
+                    }
                     used_access_conds.insert(filter.canonical_hash_code(), filter.clone());
                 }
                 paths_for_index.extend(partials);
@@ -1048,9 +1083,11 @@ pub(crate) fn build_mv_alternative(
     if is_intersection && partials.len() > 1 {
         return Ok(None);
     }
+    // GIN tokens are lossy, so the source filter must be kept to re-check
+    // the rows.
     Ok(Some((
         partials,
-        !remaining.is_empty(),
+        !remaining.is_empty() || super::gin_index::is_gin_index(ds.table_info.as_ref(), index),
     )))
 }
 
