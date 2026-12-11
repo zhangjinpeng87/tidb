@@ -211,3 +211,50 @@ func TestGINIndexRandomized(t *testing.T) {
 	}
 	require.Greater(t, usedIndex, 150)
 }
+
+func TestGINIndexBackfill(t *testing.T) {
+	store := testkit.CreateMockStore(t)
+	tk := testkit.NewTestKit(t, store)
+	tk.MustExec("use test")
+	r := rand.New(rand.NewSource(20261211))
+	values := make([]string, 0, 200)
+	for i := range 200 {
+		b, err := json.Marshal(randomGINDoc(r, 3))
+		require.NoError(t, err)
+		values = append(values, fmt.Sprintf("(%d, '%s')", i, strings.ReplaceAll(string(b), "'", "''")))
+	}
+	values = append(values, "(200, null)", `(201, '{}')`, `(202, '{"a": {"b": 1}}')`)
+
+	origin := tk.MustQuery("select @@global.tidb_enable_dist_task, @@global.tidb_ddl_enable_fast_reorg").Rows()[0]
+	defer func() {
+		tk.MustExec(fmt.Sprintf("set global tidb_ddl_enable_fast_reorg = %v", origin[1]))
+		tk.MustExec(fmt.Sprintf("set global tidb_enable_dist_task = %v", origin[0]))
+	}()
+	for _, fastReorg := range []string{"OFF", "ON"} {
+		// Txn backfill (fast reorg off) and ingest backfill (fast reorg on).
+		if fastReorg == "OFF" {
+			tk.MustExec("set global tidb_enable_dist_task = OFF")
+		}
+		tk.MustExec("set global tidb_ddl_enable_fast_reorg = " + fastReorg)
+		tk.MustExec("drop table if exists t")
+		tk.MustExec("create table t (id int primary key, doc json)")
+		tk.MustExec("insert into t values " + strings.Join(values, ","))
+		// The index is built on existing rows by the ADD INDEX backfill.
+		tk.MustExec("alter table t add index g (doc) using gin")
+		tk.MustExec("admin check table t")
+		tk.MustExec("admin check index t g")
+
+		for _, cond := range []string{
+			`json_contains(doc, '{"a": {"b": 1}}')`,
+			`json_contains_path(doc, 'one', '$.a.b', '$.c')`,
+			`json_overlaps(doc, '["x", 2]')`,
+			`'y' member of (doc)`,
+		} {
+			q := "select /*+ use_index_merge(t, g) */ id from t where " + cond
+			require.Contains(t, explainText(tk, q), "IndexMerge", cond)
+			expected := tk.MustQuery("select /*+ ignore_index(t, g) */ id from t where " + cond).Sort().Rows()
+			require.NotEmpty(t, expected, cond)
+			tk.MustQuery(q).Sort().Check(expected)
+		}
+	}
+}
