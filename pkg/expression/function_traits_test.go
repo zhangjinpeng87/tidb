@@ -259,7 +259,8 @@ func TestIllegalFunctions4GeneratedColumns(t *testing.T) {
 		"tidb_encode_index_key",
 		"tidb_encode_record_key",
 		"tidb_encode_sql_digest",
-		"tidb_json_gin_tokens", // GIN index, TiDB specific
+		"tidb_json_gin_tokens",      // GIN index, TiDB specific
+		"tidb_json_gin_trgm_tokens", // GIN index, TiDB specific
 		"tidb_mvcc_info",
 		"tidb_parse_tso",
 		"tidb_parse_tso_logical",

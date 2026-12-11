@@ -22,6 +22,7 @@ import (
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/pingcap/tidb/pkg/types"
 	"github.com/pingcap/tidb/pkg/util/chunk"
+	"github.com/pingcap/tidb/pkg/util/collate"
 )
 
 // A GIN index (see docs/design/2026-12-11-gin-index.md) is a multi-valued index whose array column is
@@ -36,18 +37,19 @@ import (
 // The tokens only describe a necessary condition, so a GIN index path never covers the predicate: the original
 // predicate is always kept as a filter above the IndexMerge (see mvIndexRangeCoversJSONPredicates).
 
-// ginIndexedExpr returns x if virtualExpr is CAST(TIDB_JSON_GIN_TOKENS(x) AS ... ARRAY), i.e. the virtual column of
-// a GIN index.
-func ginIndexedExpr(virtualExpr expression.Expression) (expression.Expression, bool) {
+// ginIndexedExpr returns x if virtualExpr is CAST(TIDB_JSON_GIN_TOKENS(x) AS ... ARRAY) or
+// CAST(TIDB_JSON_GIN_TRGM_TOKENS(x) AS ... ARRAY), i.e. the virtual column of a GIN index, and the name of the
+// tokenizer function.
+func ginIndexedExpr(virtualExpr expression.Expression) (indexedExpr expression.Expression, tokenizer string, ok bool) {
 	inner, ok := unwrapJSONCast(virtualExpr)
 	if !ok {
-		return nil, false
+		return nil, "", false
 	}
 	sf, ok := inner.(*expression.ScalarFunction)
-	if !ok || sf.FuncName.L != ast.TiDBJSONGinTokens {
-		return nil, false
+	if !ok || (sf.FuncName.L != ast.TiDBJSONGinTokens && sf.FuncName.L != ast.TiDBJSONGinTrgmTokens) {
+		return nil, "", false
 	}
-	return sf.GetArgs()[0], true
+	return sf.GetArgs()[0], sf.FuncName.L, true
 }
 
 // isGINIndex reports whether the multi-valued index is a GIN index.
@@ -61,7 +63,8 @@ func isGINIndex(tableInfo *model.TableInfo, idxInfo *model.IndexInfo) bool {
 		if !colInfo.FieldType.IsArray() {
 			continue
 		}
-		return strings.Contains(strings.ToLower(colInfo.GeneratedExprString), ast.TiDBJSONGinTokens+"(")
+		expr := strings.ToLower(colInfo.GeneratedExprString)
+		return strings.Contains(expr, ast.TiDBJSONGinTokens+"(") || strings.Contains(expr, ast.TiDBJSONGinTrgmTokens+"(")
 	}
 	return false
 }
@@ -73,12 +76,25 @@ func ginTokens4Filter(
 	sctx expression.BuildContext,
 	filter *expression.ScalarFunction,
 	indexedExpr expression.Expression,
+	tokenizer string,
 	tokenType *types.FieldType,
 	checkForSkipPlanCache bool,
 ) (tokenExprs []expression.Expression, filterTp int, ok bool) {
 	evalCtx := sctx.GetEvalCtx()
 	args := filter.GetArgs()
 	var tokens []uint64
+	if tokenizer == ast.TiDBJSONGinTrgmTokens {
+		// The trigram tokenizer only serves `x->>'$.path' LIKE pattern`.
+		if filter.FuncName.L != ast.Like {
+			return nil, unspecifiedFilterTp, false
+		}
+		tokens, ok = ginTrigramTokens4Like(sctx, filter, indexedExpr, checkForSkipPlanCache)
+		if !ok {
+			return nil, unspecifiedFilterTp, false
+		}
+		filterTp = multiValuesANDOnMVColTp
+		return ginTokenExprs(tokens, filterTp, tokenType)
+	}
 	switch filter.FuncName.L {
 	case ast.JSONContains: // json_contains(x, c)
 		if len(args) != 2 || !args[0].Equal(evalCtx, indexedExpr) {
@@ -157,6 +173,15 @@ func ginTokens4Filter(
 		// the index.
 		return nil, unspecifiedFilterTp, false
 	}
+	return ginTokenExprs(tokens, filterTp, tokenType)
+}
+
+// ginTokenExprs converts tokens into constants to look up, and downgrades filterTp to singleValueOnMVColTp if there
+// is only one token.
+func ginTokenExprs(tokens []uint64, filterTp int, tokenType *types.FieldType) (tokenExprs []expression.Expression, _ int, ok bool) {
+	if len(tokens) == 0 {
+		return nil, unspecifiedFilterTp, false
+	}
 	seen := make(map[uint64]struct{}, len(tokens))
 	for _, token := range tokens {
 		if _, dup := seen[token]; dup {
@@ -169,6 +194,60 @@ func ginTokens4Filter(
 		filterTp = singleValueOnMVColTp
 	}
 	return tokenExprs, filterTp, true
+}
+
+// ginTrigramTokens4Like returns the trigram tokens for `JSON_UNQUOTE(JSON_EXTRACT(x, path)) LIKE pattern`, i.e.
+// `x->>path LIKE pattern`, where x is the indexed expression and path is made of member legs only.
+func ginTrigramTokens4Like(
+	sctx expression.BuildContext,
+	like *expression.ScalarFunction,
+	indexedExpr expression.Expression,
+	checkForSkipPlanCache bool,
+) ([]uint64, bool) {
+	evalCtx := sctx.GetEvalCtx()
+	args := like.GetArgs()
+	if len(args) != 3 {
+		return nil, false
+	}
+	// Trigrams are matched byte by byte, so the comparison must be case and accent sensitive.
+	if _, coll := like.CharsetAndCollation(); !collate.IsBinCollation(coll) {
+		return nil, false
+	}
+	unquote, ok := args[0].(*expression.ScalarFunction)
+	if !ok || unquote.FuncName.L != ast.JSONUnquote {
+		return nil, false
+	}
+	extract, ok := unquote.GetArgs()[0].(*expression.ScalarFunction)
+	// JSON_UNQUOTE takes a string, so the JSON argument is wrapped in a cast. The cast to string returns the same
+	// text as JSONGinTrigramText.
+	if ok && extract.FuncName.L == ast.Cast && extract.GetArgs()[0].GetType(evalCtx).EvalType() == types.ETJson {
+		extract, ok = extract.GetArgs()[0].(*expression.ScalarFunction)
+	}
+	if !ok || extract.FuncName.L != ast.JSONExtract || len(extract.GetArgs()) != 2 ||
+		!extract.GetArgs()[0].Equal(evalCtx, indexedExpr) {
+		return nil, false
+	}
+	pathStr, ok := evalGINConstString(sctx, like.FuncName.L, extract.GetArgs()[1], checkForSkipPlanCache)
+	if !ok {
+		return nil, false
+	}
+	pathExpr, err := types.ParseJSONPathExpr(pathStr)
+	if err != nil {
+		return nil, false
+	}
+	path, ok := types.JSONGinTrigramPathKeys(pathExpr)
+	if !ok {
+		return nil, false
+	}
+	pattern, ok := evalGINConstString(sctx, like.FuncName.L, args[1], checkForSkipPlanCache)
+	if !ok || !isGINConstArg(sctx, like.FuncName.L, args[2], checkForSkipPlanCache) {
+		return nil, false
+	}
+	escape, isNull, err := args[2].EvalInt(evalCtx, chunk.Row{})
+	if isNull || err != nil || escape < 0 || escape >= 0x80 {
+		return nil, false
+	}
+	return types.JSONGinTrigramLikeTokens(path, pattern, byte(escape))
 }
 
 // isGINConstArg reports whether expr can be evaluated at plan time. It also marks the plan as not cacheable if the

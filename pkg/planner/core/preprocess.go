@@ -1776,9 +1776,23 @@ func (p *preprocessor) checkCreateIndexGrammar(stmt *ast.CreateIndexStmt) {
 }
 
 // rewriteGINIndex rewrites a GIN index `(doc) USING GIN` into the multi-valued expression index
-// `((CAST(TIDB_JSON_GIN_TOKENS(doc) AS UNSIGNED ARRAY)))` that implements it.
-// See docs/design/2026-12-11-gin-index.md.
+// `((CAST(TIDB_JSON_GIN_TOKENS(doc) AS UNSIGNED ARRAY)))` that implements it. With `WITH PARSER TRIGRAM`, the
+// trigram tokenizer TIDB_JSON_GIN_TRGM_TOKENS is used instead. See docs/design/2026-12-11-gin-index.md.
 func rewriteGINIndex(option *ast.IndexOption, parts []*ast.IndexPartSpecification) error {
+	tokenizer := ast.TiDBJSONGinTokens
+	if option.FullTextParser != nil || option.ParserName.L != "" {
+		parserName := option.ParserName.L
+		if option.FullTextParser != nil {
+			parserName = option.FullTextParser.ParserName.L
+			if option.FullTextParser.ParserType != ast.FullTextParserTypeInvalid {
+				parserName = ""
+			}
+		}
+		if parserName != "trigram" {
+			return dbterror.ErrUnsupportedIndexType.FastGen("GIN index only supports 'WITH PARSER TRIGRAM'")
+		}
+		tokenizer = ast.TiDBJSONGinTrgmTokens
+	}
 	if len(parts) != 1 || parts[0].Column == nil || parts[0].Expr != nil {
 		return dbterror.ErrUnsupportedIndexType.FastGen("GIN index must specify exactly one JSON column")
 	}
@@ -1795,7 +1809,7 @@ func rewriteGINIndex(option *ast.IndexOption, parts []*ast.IndexPartSpecificatio
 	tp.SetArray(true)
 	parts[0].Expr = &ast.FuncCastExpr{
 		Expr: &ast.FuncCallExpr{
-			FnName: ast.NewCIStr(ast.TiDBJSONGinTokens),
+			FnName: ast.NewCIStr(tokenizer),
 			Args:   []ast.ExprNode{&ast.ColumnNameExpr{Name: &ast.ColumnName{Name: parts[0].Column.Name}}},
 		},
 		Tp:           tp,
@@ -1804,6 +1818,8 @@ func rewriteGINIndex(option *ast.IndexOption, parts []*ast.IndexPartSpecificatio
 	parts[0].Column = nil
 	parts[0].Length = types.UnspecifiedLength
 	option.Tp = ast.IndexTypeInvalid
+	option.FullTextParser = nil
+	option.ParserName = ast.CIStr{}
 	return nil
 }
 

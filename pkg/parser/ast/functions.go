@@ -315,6 +315,8 @@ const (
 
 	// TiDBJSONGinTokens returns the GIN index tokens of a JSON document, see docs/design/2026-12-11-gin-index.md.
 	TiDBJSONGinTokens = "tidb_json_gin_tokens"
+	// TiDBJSONGinTrgmTokens returns the trigram GIN index tokens of a JSON document.
+	TiDBJSONGinTrgmTokens = "tidb_json_gin_trgm_tokens"
 
 	// encryption and compression functions
 	AesDecrypt               = "aes_decrypt"

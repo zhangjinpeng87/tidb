@@ -885,7 +885,8 @@ var funcs = map[string]functionClass{
 	ast.Grouping:        &groupingImplFunctionClass{baseFunctionClass{ast.Grouping, 1, 1}},
 
 	// TiDB GIN index tokenizer, see docs/design/2026-12-11-gin-index.md.
-	ast.TiDBJSONGinTokens: &tidbJSONGinTokensFunctionClass{baseFunctionClass{ast.TiDBJSONGinTokens, 1, 1}},
+	ast.TiDBJSONGinTokens:     &tidbJSONGinTokensFunctionClass{baseFunctionClass{ast.TiDBJSONGinTokens, 1, 1}, types.JSONGinTokens},
+	ast.TiDBJSONGinTrgmTokens: &tidbJSONGinTokensFunctionClass{baseFunctionClass{ast.TiDBJSONGinTrgmTokens, 1, 1}, types.JSONGinTrigramTokens},
 
 	ast.GetLock:     &lockFunctionClass{baseFunctionClass{ast.GetLock, 2, 2}},
 	ast.ReleaseLock: &releaseLockFunctionClass{baseFunctionClass{ast.ReleaseLock, 1, 1}},

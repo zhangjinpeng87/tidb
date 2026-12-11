@@ -258,3 +258,119 @@ func TestGINIndexBackfill(t *testing.T) {
 		}
 	}
 }
+
+func TestGINTrigramIndex(t *testing.T) {
+	store := testkit.CreateMockStore(t)
+	tk := testkit.NewTestKit(t, store)
+	tk.MustExec("use test")
+	tk.MustExec(`create table t (id int primary key, doc json)`)
+	tk.MustExec(`insert into t values
+		(1, '{"name": "Alice Smith", "city": "Singapore", "n": 12345}'),
+		(2, '{"name": "alice", "tags": ["red", "green"], "addr": {"city": "Seattle"}}'),
+		(3, '{"name": "Bob", "addr": {"city": "Singapore"}}'),
+		(4, '{"name": ["Alice"]}'),
+		(5, '[{"name": "Alice"}]'),
+		(6, null),
+		(7, '{"name": "50% off_sale"}')`)
+	// Built by backfill on existing rows.
+	tk.MustExec("create index tg on t (doc) using gin with parser trigram")
+	tk.MustExec("create index g on t (doc) using gin")
+	createSQL := tk.MustQuery("show create table t").Rows()[0][1].(string)
+	require.Contains(t, createSQL, "KEY `tg` ((cast(tidb_json_gin_trgm_tokens(`doc`) as unsigned array)))")
+	tk.MustGetErrMsg("create index x on t (doc) using gin with parser ngram", "[ddl:8200]GIN index only supports 'WITH PARSER TRIGRAM'")
+	tk.MustGetErrMsg("create index x on t (doc) using gin with parser foo", "[ddl:8200]GIN index only supports 'WITH PARSER TRIGRAM'")
+
+	for _, c := range []struct {
+		cond   string
+		useTg  bool
+		result []string
+	}{
+		{`doc->>'$.name' like '%lic%'`, true, []string{"1", "2", "4"}}, // row 4: ->> returns '["Alice"]'
+		{`doc->>'$.name' like 'Alice%'`, true, []string{"1"}},          // case sensitive; row 4 is '["Alice"]'
+		{`doc->>'$.name' like '%ice Sm_th'`, true, []string{"1"}},
+		{`json_unquote(json_extract(doc, '$.name')) like '%Smith'`, true, []string{"1"}},
+		{`doc->>'$.addr.city' like '%gapor%'`, true, []string{"3"}},
+		{`doc->>'$.addr' like '%"city": "Sea%'`, true, []string{"2"}},
+		{`doc->>'$.n' like '%234%'`, true, []string{"1"}},
+		{`doc->>'$.tags' like '%gree%'`, true, []string{"2"}},
+		{`doc->>'$.name' like '%50\% off%'`, true, []string{"7"}},
+		{`doc->>'$.name' like '%0|% off|_s%' escape '|'`, true, []string{"7"}},
+		// Not usable: too short, not a member path, case insensitive collation, other functions.
+		{`doc->>'$.name' like '%li%'`, false, []string{"1", "2", "4"}},
+		{`doc->>'$[0].name' like '%lic%'`, false, []string{"1", "2", "4", "5"}}, // $[0] of a non-array is the value itself
+		{`doc->>'$.name' like '%LIC%' collate utf8mb4_general_ci`, false, []string{"1", "2", "4"}},
+		{`doc->>'$.name' not like '%lic%'`, false, []string{"3", "7"}},
+	} {
+		q := "select /*+ use_index_merge(t, tg) */ id from t where " + c.cond
+		plan := explainText(tk, q)
+		if c.useTg {
+			require.Contains(t, plan, "index:tg(", c.cond)
+			require.Regexp(t, "Selection.*like", plan, c.cond)
+		} else {
+			require.NotContains(t, plan, "index:tg(", c.cond)
+		}
+		tk.MustQuery(q).Sort().Check(testkit.Rows(c.result...))
+		tk.MustQuery("select /*+ ignore_index(t, tg, g) */ id from t where " + c.cond).Sort().Check(testkit.Rows(c.result...))
+	}
+	// Each tokenizer only serves its own predicates.
+	require.NotContains(t, explainText(tk, `select /*+ use_index_merge(t, g) */ id from t where doc->>'$.name' like '%lic%'`), "IndexMerge")
+	require.NotContains(t, explainText(tk, `select /*+ use_index_merge(t, tg) */ id from t where json_contains(doc, '{"name": "Bob"}')`), "index:tg(")
+
+	// Prepared statements with a parameter pattern.
+	tk.MustExec(`prepare st from 'select /*+ use_index_merge(t, tg) */ id from t where doc->>''$.name'' like ?'`)
+	tk.MustExec(`set @p = '%Smi%'`)
+	tk.MustQuery("execute st using @p").Check(testkit.Rows("1"))
+	tk.MustExec(`set @p = '%o%'`)
+	tk.MustQuery("execute st using @p").Sort().Check(testkit.Rows("3", "7"))
+
+	tk.MustExec(`update t set doc = '{"name": "Carol"}' where id = 1`)
+	tk.MustQuery(`select /*+ use_index_merge(t, tg) */ id from t where doc->>'$.name' like '%arol'`).Check(testkit.Rows("1"))
+	tk.MustQuery(`select /*+ use_index_merge(t, tg) */ id from t where doc->>'$.name' like '%Smith'`).Check(testkit.Rows())
+	tk.MustExec("admin check table t")
+
+	// Randomized: results with the index equal results without it.
+	r := rand.New(rand.NewSource(20261211))
+	words := []string{"abc", "bcd", "Abc", "xyz", "中文", "a_c", "a%c"}
+	randomText := func() string {
+		var sb strings.Builder
+		for range r.Intn(4) {
+			sb.WriteString(words[r.Intn(len(words))])
+		}
+		return sb.String()
+	}
+	tk.MustExec("delete from t")
+	values := make([]string, 0, 300)
+	for i := range 300 {
+		doc := map[string]any{"a": randomText(), "b": map[string]any{"c": randomText()}}
+		if r.Intn(4) == 0 {
+			doc["a"] = []any{randomText(), randomText()}
+		}
+		b, err := json.Marshal(doc)
+		require.NoError(t, err)
+		values = append(values, fmt.Sprintf("(%d, '%s')", i, strings.ReplaceAll(strings.ReplaceAll(string(b), `\`, `\\`), "'", "''")))
+	}
+	tk.MustExec("insert into t values " + strings.Join(values, ","))
+	tk.MustExec("admin check table t")
+	paths := []string{"$.a", "$.b", "$.b.c"}
+	usedIndex := 0
+	for range 200 {
+		sub := randomText()
+		pattern := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(sub, `\`, `\\`), "%", `\%`), "_", `\_`)
+		switch r.Intn(3) {
+		case 0:
+			pattern = "%" + pattern + "%"
+		case 1:
+			pattern = pattern + "%"
+		case 2:
+			pattern = "%" + strings.Replace(pattern, "b", "_", 1) + "%"
+		}
+		cond := fmt.Sprintf("doc->>'%s' like '%s'", paths[r.Intn(len(paths))], strings.ReplaceAll(strings.ReplaceAll(pattern, `\`, `\\`), "'", "''"))
+		q := "select /*+ use_index_merge(t, tg) */ id from t where " + cond
+		if strings.Contains(explainText(tk, q), "index:tg(") {
+			usedIndex++
+		}
+		expected := tk.MustQuery("select /*+ ignore_index(t, tg, g) */ id from t where " + cond).Sort().Rows()
+		tk.MustQuery(q).Sort().Check(expected)
+	}
+	require.Greater(t, usedIndex, 100)
+}

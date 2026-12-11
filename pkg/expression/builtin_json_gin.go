@@ -28,8 +28,12 @@ var (
 // tidbJSONGinTokensFunctionClass implements TIDB_JSON_GIN_TOKENS(json), which returns the GIN index tokens of a
 // JSON document as a JSON array of unsigned integers. GIN indexes are multi-valued indexes over
 // CAST(TIDB_JSON_GIN_TOKENS(doc) AS UNSIGNED ARRAY). See types.JSONGinTokens for the tokenization.
+//
+// TIDB_JSON_GIN_TRGM_TOKENS(json) is the same, but returns the trigram tokens of GIN indexes built
+// `WITH PARSER TRIGRAM`, see types.JSONGinTrigramTokens.
 type tidbJSONGinTokensFunctionClass struct {
 	baseFunctionClass
+	tokenize func(types.BinaryJSON) []uint64
 }
 
 func (c *tidbJSONGinTokensFunctionClass) verifyArgs(ctx EvalContext, args []Expression) error {
@@ -52,18 +56,20 @@ func (c *tidbJSONGinTokensFunctionClass) getFunction(ctx BuildContext, args []Ex
 	if err != nil {
 		return nil, err
 	}
-	return &builtinTiDBJSONGinTokensSig{bf}, nil
+	return &builtinTiDBJSONGinTokensSig{bf, c.tokenize}, nil
 }
 
 type builtinTiDBJSONGinTokensSig struct {
 	baseBuiltinFunc
+	// tokenize is a pure function, so it's safe to share across sessions.
+	tokenize func(types.BinaryJSON) []uint64
 	// NOTE: Any new fields added here must be thread-safe or immutable during execution,
 	// as this expression may be shared across sessions.
 	// If a field does not meet these requirements, set SafeToShareAcrossSession to false.
 }
 
 func (b *builtinTiDBJSONGinTokensSig) Clone() builtinFunc {
-	newSig := &builtinTiDBJSONGinTokensSig{}
+	newSig := &builtinTiDBJSONGinTokensSig{tokenize: b.tokenize}
 	newSig.cloneFrom(&b.baseBuiltinFunc)
 	return newSig
 }
@@ -73,7 +79,7 @@ func (b *builtinTiDBJSONGinTokensSig) evalJSON(ctx EvalContext, row chunk.Row) (
 	if isNull || err != nil {
 		return types.BinaryJSON{}, isNull, err
 	}
-	tokens := types.JSONGinTokens(doc)
+	tokens := b.tokenize(doc)
 	elems := make([]any, 0, len(tokens))
 	for _, t := range tokens {
 		elems = append(elems, t)

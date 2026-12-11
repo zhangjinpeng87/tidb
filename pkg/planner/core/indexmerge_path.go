@@ -969,12 +969,12 @@ func buildPartialPaths4MVIndex(
 	if !ok {
 		return nil, false, false, nil
 	}
-	ginExpr, isGIN := ginIndexedExpr(virCol.VirtualExpr)
+	ginExpr, ginTokenizer, isGIN := ginIndexedExpr(virCol.VirtualExpr)
 	switch {
 	case isGIN:
 		// GIN index: look up the tokens that every document matching the filter must have.
 		var filterTp int
-		virColVals, filterTp, ok = ginTokens4Filter(sctx.GetExprCtx(), sf, ginExpr, jsonType, true)
+		virColVals, filterTp, ok = ginTokens4Filter(sctx.GetExprCtx(), sf, ginExpr, ginTokenizer, jsonType, true)
 		if !ok {
 			return nil, false, false, nil
 		}
@@ -1394,8 +1394,8 @@ func checkAccessFilter4IdxCol(
 		return false, unspecifiedFilterTp
 	}
 	if idxCol.VirtualExpr != nil { // the virtual column on the MVIndex
-		if ginExpr, isGIN := ginIndexedExpr(idxCol.VirtualExpr); isGIN {
-			_, tp, ok := ginTokens4Filter(sctx.GetExprCtx(), sf, ginExpr, idxCol.GetStaticType().ArrayType(), false)
+		if ginExpr, ginTokenizer, isGIN := ginIndexedExpr(idxCol.VirtualExpr); isGIN {
+			_, tp, ok := ginTokens4Filter(sctx.GetExprCtx(), sf, ginExpr, ginTokenizer, idxCol.GetStaticType().ArrayType(), false)
 			if !ok {
 				return false, unspecifiedFilterTp
 			}
