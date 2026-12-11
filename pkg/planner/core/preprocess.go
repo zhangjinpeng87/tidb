@@ -1757,11 +1757,54 @@ func (p *preprocessor) checkCreateIndexGrammar(stmt *ast.CreateIndexStmt) {
 		stmt.IndexOption.Tp = ast.IndexTypeFulltext
 	}
 
+	if stmt.IndexOption != nil && stmt.IndexOption.Tp == ast.IndexTypeGIN {
+		if stmt.KeyType != ast.IndexKeyTypeNone {
+			p.err = dbterror.ErrUnsupportedIndexType.FastGen("'USING GIN' can be only used for a normal secondary index")
+			return
+		}
+		p.err = rewriteGINIndex(stmt.IndexOption, stmt.IndexPartSpecifications)
+		if p.err != nil {
+			return
+		}
+	}
+
 	p.err = checkIndexOptions(stmt.KeyType == ast.IndexKeyTypeColumnar, stmt.IndexOption)
 	if p.err != nil {
 		return
 	}
 	p.err = checkIndexSpecs(stmt.IndexOption, stmt.IndexPartSpecifications)
+}
+
+// rewriteGINIndex rewrites a GIN index `(doc) USING GIN` into the multi-valued expression index
+// `((CAST(TIDB_JSON_GIN_TOKENS(doc) AS UNSIGNED ARRAY)))` that implements it.
+// See docs/design/2026-12-11-gin-index.md.
+func rewriteGINIndex(option *ast.IndexOption, parts []*ast.IndexPartSpecification) error {
+	if len(parts) != 1 || parts[0].Column == nil || parts[0].Expr != nil {
+		return dbterror.ErrUnsupportedIndexType.FastGen("GIN index must specify exactly one JSON column")
+	}
+	if parts[0].Length != types.UnspecifiedLength && parts[0].Length != 0 {
+		return dbterror.ErrUnsupportedIndexType.FastGen("GIN index does not support prefix length")
+	}
+	tp := types.NewFieldType(mysql.TypeLonglong)
+	tp.AddFlag(mysql.UnsignedFlag | mysql.BinaryFlag)
+	tp.SetCharset(charset.CharsetBin)
+	tp.SetCollate(charset.CollationBin)
+	flen, decimal := mysql.GetDefaultFieldLengthAndDecimalForCast(mysql.TypeLonglong)
+	tp.SetFlen(flen)
+	tp.SetDecimal(decimal)
+	tp.SetArray(true)
+	parts[0].Expr = &ast.FuncCastExpr{
+		Expr: &ast.FuncCallExpr{
+			FnName: ast.NewCIStr(ast.TiDBJSONGinTokens),
+			Args:   []ast.ExprNode{&ast.ColumnNameExpr{Name: &ast.ColumnName{Name: parts[0].Column.Name}}},
+		},
+		Tp:           tp,
+		FunctionType: ast.CastFunction,
+	}
+	parts[0].Column = nil
+	parts[0].Length = types.UnspecifiedLength
+	option.Tp = ast.IndexTypeInvalid
+	return nil
 }
 
 func (p *preprocessor) checkConstraintGrammar(stmt *ast.Constraint) {
@@ -1790,6 +1833,17 @@ func (p *preprocessor) checkConstraintGrammar(stmt *ast.Constraint) {
 		}
 		stmt.Tp = ast.ConstraintColumnar
 		stmt.Option.Tp = ast.IndexTypeFulltext
+	}
+
+	if stmt.Option != nil && stmt.Option.Tp == ast.IndexTypeGIN {
+		if stmt.Tp != ast.ConstraintKey && stmt.Tp != ast.ConstraintIndex {
+			p.err = dbterror.ErrUnsupportedIndexType.FastGen("'USING GIN' can be only used for a normal secondary index")
+			return
+		}
+		p.err = rewriteGINIndex(stmt.Option, stmt.Keys)
+		if p.err != nil {
+			return
+		}
 	}
 
 	p.err = checkIndexOptions(stmt.Tp == ast.ConstraintColumnar, stmt.Option)

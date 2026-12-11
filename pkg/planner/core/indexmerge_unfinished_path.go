@@ -397,7 +397,8 @@ func buildIntoAccessPath(
 					continue
 				}
 
-				needSelection = len(remainingFilters) > 0
+				// GIN tokens are lossy, so the source filter must be kept to re-check the rows.
+				needSelection = len(remainingFilters) > 0 || isGINIndex(ds.Table.Meta(), unfinishedPath.path.Index)
 			} else {
 				// case 2: non-mv index
 				var path *util.AccessPath

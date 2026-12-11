@@ -445,6 +445,7 @@ func generateMVIndexMergePartialPaths4And(ds *logicalop.DataSource, normalPathCn
 		if len(accessFilters) == 0 { // cannot use any filter on this MVIndex
 			continue
 		}
+		isGIN := isGINIndex(ds.Table.Meta(), possibleMVIndexPaths[idx].Index)
 		// record the all hashcodes before accessFilters is mutated.
 		allHashCodes := make([]string, 0, len(accessFilters)+len(mvFilterMutations)-1)
 		for _, accessF := range accessFilters {
@@ -479,7 +480,11 @@ func generateMVIndexMergePartialPaths4And(ds *logicalop.DataSource, normalPathCn
 			// 2: it's an original intersection type:
 			//		And(path1, path2, And(path3, path4)) => And(path1, path2, path3, path4, merge(table-action like filter)
 			if len(partialPaths) == 1 || isIntersection {
-				for _, accessF := range accessFilters {
+				for i, accessF := range accessFilters {
+					if i == mvColOffset && isGIN {
+						// GIN tokens are lossy, keep the predicate so that it's re-checked as a table filter.
+						continue
+					}
 					usedAccessCondsMap[string(accessF.HashCode())] = accessF
 				}
 				partialPaths4ThisMvIndex = append(partialPaths4ThisMvIndex, partialPaths...)
@@ -783,6 +788,11 @@ func generateANDIndexMerge4MVIndex(ds *logicalop.DataSource, normalPathCnt int, 
 			path.IndexFilters = append(path.IndexFilters, clonedIdxFilters...)
 		}
 
+		if isGINIndex(ds.Table.Meta(), ds.PossibleAccessPaths[idx].Index) {
+			// GIN tokens are lossy, the JSON predicates must be re-checked on the rows.
+			tableFilters = append(tableFilters, accessFilters...)
+		}
+
 		indexMergePath := buildPartialPathUp4MVIndex(
 			partialPaths,
 			isIntersection,
@@ -802,7 +812,12 @@ func generateANDIndexMerge4MVIndex(ds *logicalop.DataSource, normalPathCnt int, 
 // represent every JSON number (for example integers larger than 2^53), so such ranges only over-approximate
 // the predicate and the recheck must be kept. Similarly, if a predicate's range on the array column is not a
 // single point, it was not converted into an exact index range and the scan does not enforce the predicate.
+// GIN indexes never cover their predicates.
 func mvIndexRangeCoversJSONPredicates(sctx planctx.PlanContext, tableInfo *model.TableInfo, idxInfo *model.IndexInfo, partialPaths []*util.AccessPath) bool {
+	if isGINIndex(tableInfo, idxInfo) {
+		// GIN tokens are lossy, the predicates must always be re-checked.
+		return false
+	}
 	tc := sctx.GetSessionVars().StmtCtx.TypeCtx()
 	colInfos := tableInfo.Cols()
 	for i := range idxInfo.Columns {
@@ -954,14 +969,23 @@ func buildPartialPaths4MVIndex(
 	if !ok {
 		return nil, false, false, nil
 	}
-	switch sf.FuncName.L {
-	case ast.JSONMemberOf: // (1 member of a->'$.zip')
+	ginExpr, isGIN := ginIndexedExpr(virCol.VirtualExpr)
+	switch {
+	case isGIN:
+		// GIN index: look up the tokens that every document matching the filter must have.
+		var filterTp int
+		virColVals, filterTp, ok = ginTokens4Filter(sctx.GetExprCtx(), sf, ginExpr, jsonType, true)
+		if !ok {
+			return nil, false, false, nil
+		}
+		isIntersection = filterTp == multiValuesANDOnMVColTp
+	case sf.FuncName.L == ast.JSONMemberOf: // (1 member of a->'$.zip')
 		v, ok := unwrapJSONCast(sf.GetArgs()[0]) // cast(1 as json) --> 1
 		if !ok {
 			return nil, false, false, nil
 		}
 		virColVals = append(virColVals, v)
-	case ast.JSONContains: // (json_contains(a->'$.zip', '[1, 2, 3]')
+	case sf.FuncName.L == ast.JSONContains: // (json_contains(a->'$.zip', '[1, 2, 3]')
 		isIntersection = true
 		virColVals, ok = jsonArrayExpr2Exprs(
 			sctx.GetExprCtx(),
@@ -975,7 +999,7 @@ func buildPartialPaths4MVIndex(
 			// but the `json_contains(array, '[]')` is still true, so also don't try to scan on the index.
 			return nil, false, false, nil
 		}
-	case ast.JSONOverlaps: // (json_overlaps(a->'$.zip', '[1, 2, 3]')
+	case sf.FuncName.L == ast.JSONOverlaps: // (json_overlaps(a->'$.zip', '[1, 2, 3]')
 		var jsonPathIdx int
 		if sf.GetArgs()[0].Equal(sctx.GetExprCtx().GetEvalCtx(), targetJSONPath) {
 			jsonPathIdx = 0 // (json_overlaps(a->'$.zip', '[1, 2, 3]')
@@ -1370,6 +1394,13 @@ func checkAccessFilter4IdxCol(
 		return false, unspecifiedFilterTp
 	}
 	if idxCol.VirtualExpr != nil { // the virtual column on the MVIndex
+		if ginExpr, isGIN := ginIndexedExpr(idxCol.VirtualExpr); isGIN {
+			_, tp, ok := ginTokens4Filter(sctx.GetExprCtx(), sf, ginExpr, idxCol.GetStaticType().ArrayType(), false)
+			if !ok {
+				return false, unspecifiedFilterTp
+			}
+			return true, tp
+		}
 		targetJSONPath, ok := unwrapJSONCast(idxCol.VirtualExpr)
 		if !ok {
 			return false, unspecifiedFilterTp

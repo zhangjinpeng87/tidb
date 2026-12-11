@@ -213,6 +213,8 @@ func (t IndexType) String() string {
 		return "INVERTED"
 	case IndexTypeFulltext:
 		return "FULLTEXT"
+	case IndexTypeGIN:
+		return "GIN"
 	default:
 		return ""
 	}
@@ -233,6 +235,9 @@ const (
 	// It will be rewritten into IndexTypeVector after preprocessor phase.
 	IndexTypeHNSW
 	IndexTypeFulltext
+	// IndexTypeGIN is only used in AST.
+	// A GIN index is rewritten into a multi-valued expression index after preprocessor phase.
+	IndexTypeGIN
 )
 
 // ReferOptionType is the type for refer options.

@@ -884,6 +884,9 @@ var funcs = map[string]functionClass{
 	ast.TiDBRowChecksum: &tidbRowChecksumFunctionClass{baseFunctionClass{ast.TiDBRowChecksum, 0, 0}},
 	ast.Grouping:        &groupingImplFunctionClass{baseFunctionClass{ast.Grouping, 1, 1}},
 
+	// TiDB GIN index tokenizer, see docs/design/2026-12-11-gin-index.md.
+	ast.TiDBJSONGinTokens: &tidbJSONGinTokensFunctionClass{baseFunctionClass{ast.TiDBJSONGinTokens, 1, 1}},
+
 	ast.GetLock:     &lockFunctionClass{baseFunctionClass{ast.GetLock, 2, 2}},
 	ast.ReleaseLock: &releaseLockFunctionClass{baseFunctionClass{ast.ReleaseLock, 1, 1}},
 

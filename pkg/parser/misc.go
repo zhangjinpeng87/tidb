@@ -490,6 +490,7 @@ var tokenMap = map[string]int{
 	"INTERVAL":                       interval,
 	"INTO":                           into,
 	"INVERTED":                       inverted,
+	"GIN":                            gin,
 	"INVISIBLE":                      invisible,
 	"INVOKER":                        invoker,
 	"ITERATE":                        iterate,

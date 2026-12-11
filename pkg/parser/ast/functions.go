@@ -313,6 +313,9 @@ const (
 	ReleaseLock     = "release_lock"
 	Grouping        = "grouping"
 
+	// TiDBJSONGinTokens returns the GIN index tokens of a JSON document, see docs/design/2026-12-11-gin-index.md.
+	TiDBJSONGinTokens = "tidb_json_gin_tokens"
+
 	// encryption and compression functions
 	AesDecrypt               = "aes_decrypt"
 	AesEncrypt               = "aes_encrypt"

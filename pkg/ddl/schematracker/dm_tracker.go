@@ -649,7 +649,7 @@ func (d *SchemaTracker) createIndex(
 // tracker does not maintain (anything other than btree).
 func isUnsupportedIndexType(indexType ast.IndexType) bool {
 	switch indexType {
-	case ast.IndexTypeVector, ast.IndexTypeInverted, ast.IndexTypeFulltext, ast.IndexTypeHNSW, ast.IndexTypeHypo:
+	case ast.IndexTypeVector, ast.IndexTypeInverted, ast.IndexTypeFulltext, ast.IndexTypeHNSW, ast.IndexTypeHypo, ast.IndexTypeGIN:
 		return true
 	default:
 		return false

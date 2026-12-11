@@ -857,6 +857,7 @@ func mergeFullTextParserParams(dst, src *ast.FullTextParserSpec) string {
 	fullBackupStorage     "FULL_BACKUP_STORAGE"
 	gcTTL                 "GC_TTL"
 	getFormat             "GET_FORMAT"
+	gin                   "GIN"
 	groupConcat           "GROUP_CONCAT"
 	high                  "HIGH"
 	inplace               "INPLACE"
@@ -8164,6 +8165,10 @@ IndexTypeName:
 	{
 		$$ = ast.IndexTypeInverted
 	}
+|	"GIN"
+	{
+		$$ = ast.IndexTypeGIN
+	}
 
 IndexInvisible:
 	"VISIBLE"
@@ -8696,6 +8701,7 @@ NotKeywordToken:
 |	"EXTRACT"
 |	"END_TIME"
 |	"GET_FORMAT"
+|	"GIN"
 |	"GROUP_CONCAT"
 |	"HNSW"
 |	"INPLACE"

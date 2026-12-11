@@ -462,6 +462,8 @@ var GAFunction4ExpressionIndex = map[string]struct{}{
 	ast.Reverse:    {},
 	ast.VitessHash: {},
 	ast.TiDBShard:  {},
+	// TiDBJSONGinTokens is the expression of GIN indexes.
+	ast.TiDBJSONGinTokens: {},
 	// JSON functions.
 	ast.JSONType:          {},
 	ast.JSONExtract:       {},
